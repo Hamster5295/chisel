@@ -31,4 +31,17 @@ object EphemeralSimulator extends PeekPokeAPI {
     )(body)
   }
 
+  def simulateCached[T <: RawModule](
+    module:       => T,
+    layerControl: LayerControl.Type = LayerControl.EnableAll,
+    cache:        CacheConfig = CacheConfig.default
+  )(body: (T) => Unit): Unit = {
+    implicit val temporary: HasTestingDirectory = HasTestingDirectory.temporary(deleteOnExit = true)
+    chiselSim.simulateRawCached(
+      module,
+      settings = Settings.defaultRaw[T].copy(verilogLayers = layerControl),
+      cache = cache
+    )(body)
+  }
+
 }

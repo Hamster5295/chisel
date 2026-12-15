@@ -59,6 +59,75 @@ trait SimulatorAPI {
       .result
   }
 
+  /** Simulate a [[RawModule]] using a cached simulator compilation artifact.
+    *
+    * This behaves like [[simulateRaw]] but reuses compiled simulator binaries
+    * for modules with identical generated hardware and simulation settings.
+    */
+  def simulateRawCached[T <: RawModule](
+    module:       => T,
+    chiselOpts:   Array[String] = Array.empty,
+    firtoolOpts:  Array[String] = Array.empty,
+    settings:     Settings[T] = Settings.defaultRaw[T],
+    cache:        CacheConfig = CacheConfig.default,
+    subdirectory: Option[String] = None
+  )(stimulus: (T) => Unit)(
+    implicit hasSimulator:        HasSimulator,
+    testingDirectory:             HasTestingDirectory,
+    chiselOptsModifications:      ChiselOptionsModifications,
+    firtoolOptsModifications:     FirtoolOptionsModifications,
+    commonSettingsModifications:  svsim.CommonSettingsModifications,
+    backendSettingsModifications: svsim.BackendSettingsModifications
+  ): Unit = {
+    val modifiedTestingDirectory = subdirectory match {
+      case Some(subdir) => testingDirectory.withSubdirectory(subdir)
+      case None         => testingDirectory
+    }
+
+    hasSimulator
+      .getSimulator(modifiedTestingDirectory)
+      .simulateCached(
+        module = module,
+        chiselOpts = chiselOpts,
+        firtoolOpts = firtoolOpts,
+        settings = settings,
+        cache = cache
+      ) { module =>
+        stimulus(module.wrapped)
+      }
+      .result
+  }
+
+  /** Simulate a [[Module]] using standard initialization and a cached simulator
+    * compilation artifact.
+    */
+  def simulateCached[T <: Module](
+    module:                => T,
+    chiselOpts:            Array[String] = Array.empty,
+    firtoolOpts:           Array[String] = Array.empty,
+    settings:              Settings[T] = Settings.default[T],
+    cache:                 CacheConfig = CacheConfig.default,
+    additionalResetCycles: Int = 0,
+    subdirectory:          Option[String] = None
+  )(stimulus: (T) => Unit)(
+    implicit hasSimulator:        HasSimulator,
+    testingDirectory:             HasTestingDirectory,
+    chiselOptsModifications:      ChiselOptionsModifications,
+    firtoolOptsModifications:     FirtoolOptionsModifications,
+    commonSettingsModifications:  svsim.CommonSettingsModifications,
+    backendSettingsModifications: svsim.BackendSettingsModifications
+  ): Unit = simulateRawCached(
+    module = module,
+    chiselOpts = chiselOpts,
+    firtoolOpts = firtoolOpts,
+    settings = settings,
+    cache = cache,
+    subdirectory = subdirectory
+  ) { dut =>
+    ResetProcedure.module(additionalResetCycles)(dut)
+    stimulus(dut)
+  }
+
   /** Simulate a [[Module]] using a standard initialization procedure.
     *
     * For details of the initialization procedure see [[ResetProcedure]].

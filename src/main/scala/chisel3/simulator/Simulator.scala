@@ -89,6 +89,11 @@ final object Simulator {
 
   final case class SimulationDigest[T](simulationStartTime: Long, simulationEndTime: Long, outcome: Try[T])
       extends BackendInvocationOutcome[T]
+
+  private[simulator] final case class CacheInvocation(
+    cacheDirectory:  Path,
+    cacheKeyContext: String
+  )
 }
 
 trait Simulator[T <: Backend] {
@@ -106,9 +111,8 @@ trait Simulator[T <: Backend] {
     *
     * @return None if no failures found or Some if they are
     */
-  private def postProcessLog(workspace: Workspace): Option[Throwable] = {
-    val log =
-      Paths.get(workspace.absolutePath, s"${workspace.workingDirectoryPrefix}-${tag}", "simulation-log.txt").toFile
+  private def postProcessLog(simulation: Simulation): Option[Throwable] = {
+    val log = simulation.workingDirectory.resolve("simulation-log.txt").toFile
     val lines = scala.io.Source
       .fromFile(log)
       .getLines()
@@ -132,21 +136,26 @@ trait Simulator[T <: Backend] {
     )
   }
 
-  /** Simulate a Chisel module with some stimulus
+  /** Simulate a Chisel module with some stimulus.
     *
-    * @param module a Chisel module to simulate
-    * @param chiselOpts command line options to pass to Chisel
-    * @param firtoolOpts command line options to pass to firtool
-    * @param settings ChiselSim-related settings used for simulation
-    * @param body stimulus to apply to the module
-    * @param commonSettingsModifications modifications to common compilation
-    * settings
-    * @param backendSettingsModifications modifications to backend (e.g.,
-    * Verilator or VCS) compilation settings
-    *
-    * @note Take care when passing `chiselOpts`.  The following options are set
-    * by default and if you set incompatible options, the simulation will fail.
+    * This method behaves exactly like [[simulate]] but caches the compiled
+    * simulator build so that tests with identical generated hardware and
+    * simulation settings reuse the same Verilator/VCS compilation artifact.
     */
+  final def simulateCached[T <: RawModule, U](
+    module:      => T,
+    chiselOpts:  Array[String] = Array.empty,
+    firtoolOpts: Array[String] = Array.empty,
+    settings:    Settings[T] = Settings.defaultRaw[T],
+    cache:       CacheConfig = CacheConfig.default
+  )(body: (SimulatedModule[T]) => U)(
+    implicit chiselOptsModifications: ChiselOptionsModifications,
+    firtoolOptsModifications:         FirtoolOptionsModifications,
+    commonSettingsModifications:      svsim.CommonSettingsModifications,
+    backendSettingsModifications:     svsim.BackendSettingsModifications
+  ): Simulator.BackendInvocationDigest[U] =
+    simulateImpl(module, chiselOpts, firtoolOpts, settings, Some(cache))(body)
+
   final def simulate[T <: RawModule, U](
     module:      => T,
     chiselOpts:  Array[String] = Array.empty,
@@ -157,18 +166,78 @@ trait Simulator[T <: Backend] {
     firtoolOptsModifications:         FirtoolOptionsModifications,
     commonSettingsModifications:      svsim.CommonSettingsModifications,
     backendSettingsModifications:     svsim.BackendSettingsModifications
+  ): Simulator.BackendInvocationDigest[U] =
+    simulateImpl(module, chiselOpts, firtoolOpts, settings, None)(body)
+
+  private def buildCacheKeyContext[T <: RawModule](
+    settings:    Settings[T],
+    chiselOpts:  Seq[String],
+    firtoolOpts: Seq[String],
+    firHash:     String
+  ): String = {
+    val builder = new StringBuilder
+    def add(key: String, value: Any): Unit =
+      builder.append(key).append('=').append(String.valueOf(value)).append('\n')
+    add("schema", "1")
+    add("chiselVersion", chisel3.BuildInfo.version)
+    add("firtoolVersion", chisel3.BuildInfo.firtoolVersion.getOrElse(""))
+    add("chiselFirtoolVersionEnv", sys.env.getOrElse("CHISEL_FIRTOOL_VERSION", ""))
+    add("chiselFirtoolVersionProp", sys.props.getOrElse("chisel.firtool.version", ""))
+    add(
+      "chiselFirtoolPath",
+      sys.env.getOrElse("CHISEL_FIRTOOL_PATH", "") + sys.props.getOrElse("chisel.firtool.path", "")
+    )
+    add("firHash", firHash)
+    add("chiselOpts", chiselOpts.mkString("\u0000"))
+    add("firtoolOpts", firtoolOpts.mkString("\u0000"))
+    add("backend", tag)
+    add("backendClass", backend.getClass.getName)
+    add("backendVersion", backend.version)
+    add("os", System.getProperty("os.name"))
+    add("arch", System.getProperty("os.arch"))
+    add("cxx", sys.env.getOrElse("CXX", ""))
+    add("randomizationRegisters", settings.randomization.registers)
+    add("randomizationMemories", settings.randomization.memories)
+    add("randomizationDelay", settings.randomization.delay.toString)
+    add("randomizationValue", settings.randomization.randomValue.toString)
+    // Plusargs and traceFileStem are runtime settings and deliberately excluded.
+    builder.toString()
+  }
+
+  private def simulateImpl[T <: RawModule, U](
+    module:      => T,
+    chiselOpts:  Array[String],
+    firtoolOpts: Array[String],
+    settings:    Settings[T],
+    cacheConfig: Option[CacheConfig]
+  )(body: (SimulatedModule[T]) => U)(
+    implicit chiselOptsModifications: ChiselOptionsModifications,
+    firtoolOptsModifications:         FirtoolOptionsModifications,
+    commonSettingsModifications:      svsim.CommonSettingsModifications,
+    backendSettingsModifications:     svsim.BackendSettingsModifications
   ): Simulator.BackendInvocationDigest[U] = {
     val workspace = new Workspace(path = workspacePath, workingDirectoryPrefix = workingDirectoryPrefix)
     workspace.reset()
     val instanceChoiceOpts = settings.instanceChoices.toFirtoolOptions
+    val modifiedChiselOpts = chiselOptsModifications(chiselOpts).toSeq
+    val modifiedFirtoolOpts = firtoolOptsModifications(firtoolOpts).toSeq ++ instanceChoiceOpts
+    val chiselArgs = cacheConfig match {
+      case Some(_) if !modifiedChiselOpts.contains("--dump-fir") => modifiedChiselOpts :+ "--dump-fir"
+      case _                                                     => modifiedChiselOpts
+    }
     val elaboratedModule =
-      workspace
-        .elaborateGeneratedModule(
-          () => module,
-          args = chiselOptsModifications(chiselOpts).toSeq,
-          firtoolArgs = firtoolOptsModifications(firtoolOpts).toSeq ++ instanceChoiceOpts
-        )
-    _simulate(workspace, elaboratedModule, settings)(body)
+      workspace.elaborateGeneratedModule(
+        () => module,
+        args = chiselArgs,
+        firtoolArgs = modifiedFirtoolOpts
+      )
+    val cacheInvocation = cacheConfig.map { config =>
+      val firHash = CacheHashing.hashFirrtlFiles(workspace.supportArtifactsPath)
+      val cacheChiselOpts = modifiedChiselOpts.filterNot(_ == "--dump-fir")
+      val context = buildCacheKeyContext(settings, cacheChiselOpts, modifiedFirtoolOpts, firHash)
+      Simulator.CacheInvocation(config.resolvedDirectory, context)
+    }
+    _simulate(workspace, elaboratedModule, settings, cacheInvocation)(body)
   }
 
   final def simulateTests[T <: RawModule with HasTests, U](
@@ -196,7 +265,7 @@ trait Simulator[T <: Backend] {
         firtoolArgs = firtoolOptsModifications(firtoolOpts).toSeq ++ instanceChoiceOpts
       )
       .map { case (testWorkspace, elaboratedTest, elaboratedModule) =>
-        val digest = _simulate(testWorkspace, elaboratedModule, settings)(body)
+        val digest = _simulate(testWorkspace, elaboratedModule, settings, None)(body)
         // Try to unpack the result, otherwise figure out what went wrong.
         // TODO: push this down, i.e. all ChiselSim invocations return a SimulationOutcome
         val outcome: SimulationOutcome.Type =
@@ -233,7 +302,8 @@ trait Simulator[T <: Backend] {
   private def _simulate[T <: RawModule, U](
     workspace:        Workspace,
     elaboratedModule: ElaboratedModule[T],
-    settings:         Settings[T] = Settings.defaultRaw[T]
+    settings:         Settings[T] = Settings.defaultRaw[T],
+    cacheInvocation:  Option[Simulator.CacheInvocation] = None
   )(body: (SimulatedModule[T]) => U)(
     implicit chiselOptsModifications: ChiselOptionsModifications,
     firtoolOptsModifications:         FirtoolOptionsModifications,
@@ -329,14 +399,30 @@ trait Simulator[T <: Backend] {
     val compilationStartTime = System.nanoTime()
     val simulation =
       try {
-        workspace
-          .compile(backend)(
-            tag,
-            commonCompilationSettingsUpdated,
-            backendSettingsModifications(backendSpecificCompilationSettings).asInstanceOf[backend.CompilationSettings],
-            customSimulationWorkingDirectory,
-            verbose
-          )
+        cacheInvocation match {
+          case Some(cache) =>
+            workspace
+              .compileCached(backend)(
+                tag,
+                commonCompilationSettingsUpdated,
+                backendSettingsModifications(backendSpecificCompilationSettings)
+                  .asInstanceOf[backend.CompilationSettings],
+                customSimulationWorkingDirectory,
+                verbose,
+                cache.cacheDirectory,
+                cache.cacheKeyContext
+              )
+          case None =>
+            workspace
+              .compile(backend)(
+                tag,
+                commonCompilationSettingsUpdated,
+                backendSettingsModifications(backendSpecificCompilationSettings)
+                  .asInstanceOf[backend.CompilationSettings],
+                customSimulationWorkingDirectory,
+                verbose
+              )
+        }
       } catch {
         case error: Throwable =>
           return Simulator.BackendInvocationDigest(
@@ -371,13 +457,13 @@ trait Simulator[T <: Backend] {
       }
     }.transform(
       s /*success*/ = { case success =>
-        postProcessLog(workspace) match {
+        postProcessLog(simulation) match {
           case None        => Success(success)
           case Some(error) => Failure(error)
         }
       },
       f /*failure*/ = { case originalError =>
-        postProcessLog(workspace) match {
+        postProcessLog(simulation) match {
           case None           => Failure(originalError)
           case Some(newError) => Failure(newError)
         }
