@@ -271,6 +271,12 @@ trait Backend {
     */
   def assertionFailed: Regex
 
+  /** A version string for the backend executable. Used as part of simulation
+    * cache keys so that cached binaries are not reused across tool versions.
+    * Backends should override this with a stable version string when possible.
+    */
+  def version: String = "unknown"
+
 }
 
 /** Type class to modify backend comopilation settings */

@@ -1,10 +1,23 @@
 package svsim
 
 import java.io.{BufferedReader, BufferedWriter, File, FileWriter, InputStreamReader, PrintWriter}
+import java.nio.charset.StandardCharsets
+import java.nio.channels.FileChannel
 import java.nio.file.attribute.BasicFileAttributes
-import java.nio.file.{FileVisitResult, FileVisitor, Files, Path, Paths, SimpleFileVisitor}
+import java.nio.file.{
+  FileVisitResult,
+  FileVisitor,
+  Files,
+  Path,
+  Paths,
+  SimpleFileVisitor,
+  StandardCopyOption,
+  StandardOpenOption
+}
 import java.lang.ProcessBuilder.Redirect
+import java.security.MessageDigest
 import java.util.Comparator
+import java.util.concurrent.ConcurrentHashMap
 import scala.annotation.meta.param
 import scala.jdk.CollectionConverters._
 import scala.sys.SystemProperties
@@ -20,6 +33,38 @@ object ModuleInfo {
 
 object Workspace {
   val testbenchModuleName: String = "svsimTestbench"
+
+  /** Per-key JVM-local locks to avoid `OverlappingFileLockException` when
+    * multiple threads in the same JVM try to compile the same cache entry.
+    */
+  private val cacheLocks = new ConcurrentHashMap[String, AnyRef]()
+
+  private def cacheLock(key: String): AnyRef = {
+    val existing = cacheLocks.get(key)
+    if (existing != null) existing
+    else {
+      val created = new Object()
+      val previous = cacheLocks.putIfAbsent(key, created)
+      if (previous == null) created else previous
+    }
+  }
+
+  private val HexDigits = "0123456789abcdef"
+
+  private[svsim] def hex(bytes: Array[Byte]): String = {
+    val builder = new StringBuilder(bytes.length * 2)
+    bytes.foreach { byte =>
+      val value = byte & 0xff
+      builder.append(HexDigits.charAt(value >>> 4))
+      builder.append(HexDigits.charAt(value & 0x0f))
+    }
+    builder.toString()
+  }
+
+  private[svsim] def updateString(digest: MessageDigest, value: String): Unit = {
+    digest.update(value.getBytes(StandardCharsets.UTF_8))
+    digest.update(0.toByte)
+  }
 
   private class FileDeleter extends SimpleFileVisitor[Path] {
     override def visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult = {
@@ -378,23 +423,28 @@ final class Workspace(
     newWorkspace
   }
 
-  /** Compiles the simulation using the specified backend.
-    *
-    * @param outputTag A string which will be used to tag the output directory. This enables compiling and simulating the same workspace with multiple backends.
-    */
-  def compile[T <: Backend](
+  private final class PreparedCompilation(
+    val workingDirectoryPath:             String,
+    val moduleInfo:                       ModuleInfo,
+    val parameters:                       Backend.Parameters,
+    val sourceFiles:                      Seq[String],
+    val traceFileStem:                    String,
+    val simulationEnvironment:            Seq[(String, String)],
+    val customSimulationWorkingDirectory: Option[String]
+  )
+
+  private def prepareCompilation[T <: Backend](
     backend: T
   )(
     workingDirectoryTag:              String,
     commonSettings:                   CommonCompilationSettings,
     backendSpecificSettings:          backend.CompilationSettings,
-    customSimulationWorkingDirectory: Option[String],
-    verbose:                          Boolean
-  ): Simulation = {
+    customSimulationWorkingDirectory: Option[String]
+  ): PreparedCompilation = {
     val moduleInfo = _moduleInfo.get
     val workingDirectoryPath = s"$absolutePath/$workingDirectoryPrefix-$workingDirectoryTag"
     val workingDirectory = new File(workingDirectoryPath)
-    workingDirectory.mkdir()
+    workingDirectory.mkdirs()
 
     val parameters = backend.generateParameters(
       outputBinaryName = "simulation",
@@ -527,6 +577,20 @@ final class Workspace(
       makefileWriter.close()
     }
 
+    new PreparedCompilation(
+      workingDirectoryPath = workingDirectoryPath,
+      moduleInfo = moduleInfo,
+      parameters = parameters,
+      sourceFiles = sourceFiles.toSeq,
+      traceFileStem = traceFileStem,
+      simulationEnvironment = simulationEnvironment,
+      customSimulationWorkingDirectory = customSimulationWorkingDirectory
+    )
+  }
+
+  private def runCompilation(prepared: PreparedCompilation, verbose: Boolean): Unit = {
+    val workingDirectoryPath = prepared.workingDirectoryPath
+
     /**
       * Use the generated Makefile to compile the simulation, since this exercises the Makefile codepath and makes it less likely that we will break `make replay`.
       */
@@ -563,19 +627,291 @@ final class Workspace(
     if (process.exitValue() != 0) {
       throw new Exception(compilationLogLines.mkString("\n"))
     }
+  }
 
+  private def newSimulation(
+    prepared:           PreparedCompilation,
+    buildDirectoryPath: Option[String]
+  ): Simulation = {
     new Simulation(
       executableName = "simulation",
       settings = Simulation.Settings(
-        customWorkingDirectory = customSimulationWorkingDirectory,
-        arguments = parameters.simulationInvocation.arguments,
-        environment = simulationEnvironment.toMap
+        customWorkingDirectory = prepared.customSimulationWorkingDirectory,
+        arguments = prepared.parameters.simulationInvocation.arguments,
+        environment = prepared.simulationEnvironment.toMap,
+        traceFileStem = prepared.traceFileStem
       ),
-      workingDirectoryPath = workingDirectoryPath,
-      moduleInfo = moduleInfo
+      workingDirectoryPath = prepared.workingDirectoryPath,
+      moduleInfo = prepared.moduleInfo,
+      buildDirectoryPath = buildDirectoryPath
     )
   }
 
+  /** Compiles the simulation using the specified backend.
+    *
+    * @param outputTag A string which will be used to tag the output directory. This enables compiling and simulating the same workspace with multiple backends.
+    */
+  def compile[T <: Backend](
+    backend: T
+  )(
+    workingDirectoryTag:              String,
+    commonSettings:                   CommonCompilationSettings,
+    backendSpecificSettings:          backend.CompilationSettings,
+    customSimulationWorkingDirectory: Option[String],
+    verbose:                          Boolean
+  ): Simulation = {
+    val prepared = prepareCompilation(backend)(
+      workingDirectoryTag,
+      commonSettings,
+      backendSpecificSettings,
+      customSimulationWorkingDirectory
+    )
+    runCompilation(prepared, verbose)
+    newSimulation(prepared, buildDirectoryPath = None)
+  }
+
+  private def deleteRecursively(path: Path): Unit = {
+    if (Files.exists(path)) {
+      val stream = Files.walk(path)
+      try {
+        stream.sorted(Comparator.reverseOrder()).forEach(p => Files.deleteIfExists(p))
+      } finally {
+        stream.close()
+      }
+    }
+  }
+
+  private def copyDirectory(source: Path, target: Path): Unit = {
+    if (!Files.exists(source)) return
+    val stream = Files.walk(source)
+    try {
+      stream.iterator().asScala.foreach { path =>
+        val destination = target.resolve(source.relativize(path))
+        if (Files.isDirectory(path)) {
+          Files.createDirectories(destination)
+        } else {
+          Option(destination.getParent).foreach(parent => Files.createDirectories(parent))
+          Files.copy(path, destination, StandardCopyOption.REPLACE_EXISTING)
+        }
+      }
+    } finally {
+      stream.close()
+    }
+  }
+
+  private def moveDirectory(source: Path, target: Path): Unit = {
+    Option(target.getParent).foreach(parent => Files.createDirectories(parent))
+    try {
+      Files.move(source, target, StandardCopyOption.ATOMIC_MOVE)
+    } catch {
+      case _: java.io.IOException =>
+        copyDirectory(source, target)
+        deleteRecursively(source)
+    }
+  }
+
+  private def computeCacheKey(
+    prepared:        PreparedCompilation,
+    commonSettings:  CommonCompilationSettings,
+    cacheKeyContext: String
+  ): String = {
+    val digest = MessageDigest.getInstance("SHA-256")
+    def updateString(d: MessageDigest, value: String): Unit = Workspace.updateString(d, value)
+    def hex(bytes:      Array[Byte]):                  String = Workspace.hex(bytes)
+    def normalize(value: String): String = value
+      .replace(prepared.workingDirectoryPath, "<workdir>")
+      .replace(primarySourcesPath, "<primary-sources>")
+      .replace(generatedSourcesPath, "<generated-sources>")
+      .replace(supportArtifactsPath, "<support-artifacts>")
+      .replace(absolutePath, "<workspace>")
+
+    updateString(digest, "svsim-compilation-cache-v1")
+    updateString(digest, cacheKeyContext)
+
+    def hashSourceDirectory(root: String): Unit = {
+      val rootPath = Paths.get(root)
+      if (Files.exists(rootPath)) {
+        val stream = Files.walk(rootPath)
+        try {
+          val files = stream
+            .iterator()
+            .asScala
+            .filter(Files.isRegularFile(_))
+            .map(path => rootPath.relativize(path).toString.replace('\\', '/') -> path)
+            .toSeq
+            .sortBy(_._1)
+          files.foreach { case (relativePath, path) =>
+            updateString(digest, relativePath)
+            digest.update(Files.readAllBytes(path))
+            digest.update(0.toByte)
+          }
+        } finally {
+          stream.close()
+        }
+      }
+    }
+
+    hashSourceDirectory(primarySourcesPath)
+    hashSourceDirectory(generatedSourcesPath)
+    updateString(digest, prepared.sourceFiles.sorted.mkString("\u0000"))
+
+    updateString(digest, normalize(prepared.parameters.compilerPath))
+    prepared.parameters.compilerInvocation.arguments.foreach(argument => updateString(digest, normalize(argument)))
+    prepared.parameters.compilerInvocation.environment.sortBy(_._1).foreach { case (name, value) =>
+      updateString(digest, name)
+      updateString(digest, normalize(value))
+    }
+    // simulationInvocation arguments/environment, plusargs, traceFileStem, and
+    // enableWavesAtTimeZero are runtime settings and deliberately excluded.
+
+    updateString(
+      digest,
+      commonSettings.verilogPreprocessorDefines
+        .map(d => s"${d.name}=${d.value.getOrElse("")}")
+        .sorted
+        .mkString("\u0000")
+    )
+    updateString(digest, commonSettings.optimizationStyle.toString)
+    updateString(digest, commonSettings.availableParallelism.toString)
+    updateString(digest, commonSettings.defaultTimescale.toString)
+    updateString(digest, commonSettings.libraryExtensions.map(_.mkString("\u0000")).getOrElse(""))
+    updateString(digest, commonSettings.libraryPaths.map(_.map(normalize).mkString("\u0000")).getOrElse(""))
+    updateString(digest, commonSettings.includeDirs.map(_.map(normalize).mkString("\u0000")).getOrElse(""))
+    commonSettings.linkLibraryPaths.foreach { libraryPath =>
+      updateString(digest, normalize(libraryPath))
+      val path = Paths.get(libraryPath)
+      if (Files.isRegularFile(path)) {
+        digest.update(Files.readAllBytes(path))
+        digest.update(0.toByte)
+      }
+    }
+
+    hex(digest.digest())
+  }
+
+  private def writeCacheManifest(
+    entryDir:            Path,
+    key:                 String,
+    cacheKeyContext:     String,
+    workingDirectoryTag: String
+  ): Unit = {
+    val properties = new java.util.Properties()
+    properties.setProperty("schema", "1")
+    properties.setProperty("key", key)
+    properties.setProperty("createdAt", java.time.Instant.now().toString)
+    properties.setProperty("workingDirectoryTag", workingDirectoryTag)
+    properties.setProperty("cacheKeyContext", cacheKeyContext)
+    val output = Files.newOutputStream(entryDir.resolve("manifest.properties"))
+    try {
+      properties.store(output, "svsim simulation cache manifest")
+    } finally {
+      output.close()
+    }
+  }
+
+  /** Compile a simulation using a content-addressed cache.
+    *
+    * The cache key includes `cacheKeyContext` (which should contain the FIRRTL
+    * hash, Chisel/firtool versions, and options), the generated sources, the
+    * generated Makefile inputs, and the backend compilation parameters. The
+    * compiled build directory is shared by all tests with the same key, while
+    * each test retains its own `workingDirectoryPath` for runtime artifacts.
+    */
+  def compileCached[T <: Backend](
+    backend: T
+  )(
+    workingDirectoryTag:              String,
+    commonSettings:                   CommonCompilationSettings,
+    backendSpecificSettings:          backend.CompilationSettings,
+    customSimulationWorkingDirectory: Option[String],
+    verbose:                          Boolean,
+    cacheDirectory:                   Path,
+    cacheKeyContext:                  String
+  ): Simulation = {
+    val prepared = prepareCompilation(backend)(
+      workingDirectoryTag,
+      commonSettings,
+      backendSpecificSettings,
+      customSimulationWorkingDirectory
+    )
+    val buildKey = computeCacheKey(prepared, commonSettings, cacheKeyContext)
+    val cacheRoot = cacheDirectory.toAbsolutePath.normalize()
+    val versionDir = cacheRoot.resolve("v1")
+    val entryDir = versionDir.resolve(buildKey)
+    val buildTagName = s"$workingDirectoryPrefix-$workingDirectoryTag"
+    val cachedBuildDir = entryDir.resolve(buildTagName)
+
+    def cacheEntryExists: Boolean =
+      Files.isRegularFile(entryDir.resolve("manifest.properties")) &&
+        Files.isRegularFile(cachedBuildDir.resolve("simulation"))
+
+    val resolvedBuildDir =
+      if (cacheEntryExists) {
+        cachedBuildDir
+      } else {
+        Workspace.cacheLock(buildKey).synchronized {
+          if (cacheEntryExists) {
+            cachedBuildDir
+          } else {
+            val locksDir = cacheRoot.resolve("locks")
+            Files.createDirectories(locksDir)
+            val lockPath = locksDir.resolve(s"$buildKey.lock")
+            val channel = FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+            try {
+              val fileLock = channel.lock()
+              try {
+                if (cacheEntryExists) {
+                  cachedBuildDir
+                } else {
+                  // Remove an incomplete or corrupted entry before rebuilding it.
+                  if (Files.exists(entryDir)) deleteRecursively(entryDir)
+
+                  runCompilation(prepared, verbose)
+
+                  Files.createDirectories(versionDir)
+                  val tempEntry = Files.createTempDirectory(versionDir, s".tmp-$buildKey-")
+                  var published = false
+                  try {
+                    moveDirectory(Paths.get(prepared.workingDirectoryPath), tempEntry.resolve(buildTagName))
+                    copyDirectory(Paths.get(primarySourcesPath), tempEntry.resolve("primary-sources"))
+                    copyDirectory(Paths.get(generatedSourcesPath), tempEntry.resolve("generated-sources"))
+                    writeCacheManifest(tempEntry, buildKey, cacheKeyContext, workingDirectoryTag)
+                    try {
+                      Files.move(tempEntry, entryDir, StandardCopyOption.ATOMIC_MOVE)
+                      published = true
+                    } catch {
+                      case _: java.nio.file.AtomicMoveNotSupportedException =>
+                        try {
+                          Files.move(tempEntry, entryDir)
+                          published = true
+                        } catch {
+                          case _: java.nio.file.FileAlreadyExistsException =>
+                          case _: java.nio.file.DirectoryNotEmptyException =>
+                        }
+                      case _: java.nio.file.FileAlreadyExistsException =>
+                      case _: java.nio.file.DirectoryNotEmptyException =>
+                    }
+                  } finally {
+                    if (!published || Files.exists(tempEntry)) deleteRecursively(tempEntry)
+                  }
+
+                  // The original workdir was moved into the cache. Recreate a
+                  // fresh run directory for this test's execution artifacts.
+                  Files.createDirectories(Paths.get(prepared.workingDirectoryPath))
+                  cachedBuildDir
+                }
+              } finally {
+                fileLock.release()
+              }
+            } finally {
+              channel.close()
+            }
+          }
+        }
+      }
+
+    newSimulation(prepared, buildDirectoryPath = Some(resolvedBuildDir.toString))
+  }
 }
 
 /** A micro-DSL for writing files.

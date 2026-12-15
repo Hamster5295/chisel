@@ -5,22 +5,29 @@ package svsim
 import scala.collection.mutable.Queue
 import scala.util.{Success, Try}
 import java.io.{BufferedReader, BufferedWriter, File, InputStreamReader, OutputStreamWriter}
-import java.nio.file.{Path, Paths}
+import java.nio.file.{Files, Path, Paths}
 
 final class Simulation private[svsim] (
   executableName:           String,
   settings:                 Simulation.Settings,
   val workingDirectoryPath: String,
-  moduleInfo:               ModuleInfo
+  moduleInfo:               ModuleInfo,
+  buildDirectoryPath:       Option[String] = None
 ) {
-  def workingDirectory: Path = {
-    val path = Paths.get(workingDirectoryPath)
-    if (path.isAbsolute) {
-      path
+  private def resolveDirectory(path: String): Path = {
+    val p = Paths.get(path)
+    if (p.isAbsolute) {
+      p
     } else {
-      Workspace.getProjectRootOrCwd.resolve(path)
+      Workspace.getProjectRootOrCwd.resolve(p)
     }
   }
+
+  /** The directory used for runtime artifacts (logs, waveforms, execution script). */
+  def workingDirectory: Path = resolveDirectory(workingDirectoryPath)
+
+  /** The directory containing the compiled simulation executable. */
+  def buildDirectory: Path = buildDirectoryPath.map(resolveDirectory).getOrElse(workingDirectory)
 
   private val executionScriptPath = workingDirectory.resolve("execution-script.txt").toString
 
@@ -40,13 +47,16 @@ final class Simulation private[svsim] (
         else
           workingDirectory.resolve(p)
     }
-    val command = Seq(workingDirectory.resolve(executableName).toString) ++ settings.arguments
+    Files.createDirectories(workingDirectory)
+    val command = Seq(buildDirectory.resolve(executableName).toString) ++ settings.arguments
     val processBuilder = new ProcessBuilder(command: _*)
     processBuilder.directory(cwd.toFile)
     processBuilder.redirectError(ProcessBuilder.Redirect.INHERIT)
     val environment = settings.environment ++ Seq(
       Some("SVSIM_EXECUTION_SCRIPT" -> executionScriptPath),
-      executionScriptLimit.map("SVSIM_EXECUTION_SCRIPT_LIMIT" -> _.toString)
+      executionScriptLimit.map("SVSIM_EXECUTION_SCRIPT_LIMIT" -> _.toString),
+      Some("SVSIM_SIMULATION_LOG" -> workingDirectory.resolve("simulation-log.txt").toString),
+      Some("SVSIM_SIMULATION_TRACE" -> settings.traceFileStem)
     ).flatten
     environment.foreach { (pair) =>
       processBuilder.environment().put(pair._1, pair._2)
@@ -116,7 +126,8 @@ object Simulation {
   private[svsim] final case class Settings(
     customWorkingDirectory: Option[String] = None,
     arguments:              Seq[String] = Seq(),
-    environment:            Map[String, String] = Map()
+    environment:            Map[String, String] = Map(),
+    traceFileStem:          String = "trace"
   )
 
   /** @note Methods in this class and `Simulation.Port` are somewhat lazy in their execution. Specifically, methods returning `Unit` neither flush the command buffer, nor do they actively read from the message buffer. Only commands which return a value will wait to return until the simulation has progressed to the point where the value is available. This can improve performance by essentially enabling batching of both commands and messages. If you want to ensure that all commands have been sent to the simulation executable, you can call `completeInFlightCommands()`.

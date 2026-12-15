@@ -367,6 +367,18 @@ object Backend {
 final class Backend(executablePath: String) extends svsim.Backend {
   type CompilationSettings = Backend.CompilationSettings
 
+  private lazy val cachedVersion: String = {
+    try {
+      val output = mutable.ArrayBuffer.empty[String]
+      val exitCode = List(executablePath, "--version").!(ProcessLogger(output += _))
+      if (exitCode == 0 && output.nonEmpty) output.mkString("\n").trim else "unknown"
+    } catch {
+      case _: Throwable => "unknown"
+    }
+  }
+
+  override def version: String = cachedVersion
+
   def generateParameters(
     outputBinaryName:        String,
     topModuleName:           String,
