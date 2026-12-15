@@ -235,6 +235,22 @@ class ChiselSimExample extends AnyFunSpec with ChiselSim {
 
 ```
 
+### Caching Simulator Builds
+
+By default, every call to `simulate` or `simulateRaw` compiles the generated
+SystemVerilog with the selected simulator backend.  For test suites that
+instantiate the same hardware repeatedly, this compilation can dominate test
+time.  ChiselSim provides `simulateCached`, `simulateRawCached`, and
+`EphemeralSimulator.simulateCached` for this case.  They behave like their
+non-cached counterparts but reuse a previously compiled simulator build when
+the generated hardware and compilation settings are identical.
+
+Cache entries are stored under `build/chiselsim-cache` by default.  The cache
+key includes the hash of the emitted FIRRTL, the generated SystemVerilog and
+simulation harness, the backend and tool versions, and the compilation
+settings.  Runtime-only settings such as plusargs and stimulus are not part of
+the key.  A custom cache location can be selected with `CacheConfig`.
+
 ### Scalatest Support
 
 ChiselSim provides a number of features that synergize with Scalatest to improve
