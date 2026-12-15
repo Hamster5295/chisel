@@ -265,6 +265,14 @@ class SerializerSpec extends AnyFlatSpec with Matchers {
     Serializer.serialize(probeRelease) should be("release(clock, cond, outProbe)")
   }
 
+  it should "serialize option property types and values" in {
+    OptionPropertyType(AnyRefPropertyType).serialize should be("Option<AnyRef>")
+    OptionPropertyValue(IntegerPropertyType, None).serialize should be("Option<Integer>()")
+    OptionPropertyValue(IntegerPropertyType, Some(IntegerPropertyLiteral(42))).serialize should be(
+      "Option<Integer>(Integer(42))"
+    )
+  }
+
   it should "serialize property assertion string messages as string property literals" in {
     val assertion = PropertyAssert(NoInfo, Reference("condition"), "message")
     Serializer.serialize(assertion) should be("propassert condition, String(\"message\")")
@@ -273,6 +281,15 @@ class SerializerSpec extends AnyFlatSpec with Matchers {
   it should "serialize property assertion expression messages" in {
     val assertion = PropertyAssertExpression(NoInfo, Reference("condition"), Reference("message"))
     Serializer.serialize(assertion) should be("propassert condition, message")
+  }
+
+  it should "serialize registries" in {
+    Serializer.serialize(DefRegistry(NoInfo, "42_registry", RegistryPropertyType(PathPropertyType))) should be(
+      "registry `42_registry` : Registry<Path>"
+    )
+    Serializer.serialize(RegistryInsert(NoInfo, Reference("registry"), IntegerPropertyLiteral(1))) should be(
+      "registry_insert registry, Integer(1)"
+    )
   }
 
   it should "support emitting domain defines" in {

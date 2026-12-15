@@ -4,9 +4,9 @@ package chiselTests
 
 import chisel3._
 import chisel3.domain.{domainOf, Domain, Field}
-import chisel3.domains.ClockDomain
+import chisel3.domains.{ClockDomain, ResetDomain}
 import chisel3.experimental.dataview._
-import chisel3.properties.Property
+import chisel3.properties.{AnyClassType, Property}
 import chisel3.testing.FileCheck
 import chisel3.experimental.hierarchy.{instantiable, public, Instantiate}
 import circt.stage.ChiselStage
@@ -49,7 +49,7 @@ class DomainSpec extends AnyFlatSpec with Matchers with FileCheck {
       """|CHECK:      circuit Foo :
          |CHECK:        domain ClockDomain :
          |CHECK-NEXT:     name : String
-         |CHECK-NEXT:     source : String
+         |CHECK-NEXT:     source : Option<AnyRef>
          |CHECK-NEXT:     relationship : String
          |
          |CHECK:        domain PowerDomain :
@@ -250,7 +250,7 @@ class DomainSpec extends AnyFlatSpec with Matchers with FileCheck {
     class Foo extends RawModule {
       val A = IO(Input(ClockDomain.Type()))
       val nameOut = IO(Output(Property[String]()))
-      val sourceOut = IO(Output(Property[String]()))
+      val sourceOut = IO(Output(Property[Option[AnyClassType]]()))
 
       nameOut := A.field.name
       sourceOut := A.field.source
@@ -260,7 +260,7 @@ class DomainSpec extends AnyFlatSpec with Matchers with FileCheck {
       """|CHECK: module Foo :
          |CHECK:   input A : Domain of ClockDomain
          |CHECK:   output nameOut : String
-         |CHECK:   output sourceOut : String
+         |CHECK:   output sourceOut : Option<AnyRef>
          |CHECK:   propassign nameOut, A.name
          |CHECK:   propassign sourceOut, A.source
          |""".stripMargin
@@ -286,7 +286,9 @@ class DomainSpec extends AnyFlatSpec with Matchers with FileCheck {
          |CHECK:   output B : Domain of ClockDomain
          |CHECK:   wire [[name:.+]] : String
          |CHECK:   propassign [[name]], string_concat(A.name, String("_1to4"))
-         |CHECK:   domain [[b:.*]] of ClockDomain([[name]], A.name, String("synchronous"))
+         |CHECK:   wire [[source:.+]] : AnyRef
+         |CHECK:   propassign [[source]], A
+         |CHECK:   domain [[b:.*]] of ClockDomain([[name]], Option<AnyRef>([[source]]), String("synchronous"))
          |CHECK:   domain_define B = [[b]]
          |""".stripMargin
     }
@@ -309,7 +311,9 @@ class DomainSpec extends AnyFlatSpec with Matchers with FileCheck {
          |CHECK:   output B : Domain of ClockDomain
          |CHECK:   wire [[name:.+]] : String
          |CHECK:   propassign [[name]], string_concat(A.name, String("_2to3"))
-         |CHECK:   domain [[b:.*]] of ClockDomain([[name]], A.name, String("rational"))
+         |CHECK:   wire [[source:.+]] : AnyRef
+         |CHECK:   propassign [[source]], A
+         |CHECK:   domain [[b:.*]] of ClockDomain([[name]], Option<AnyRef>([[source]]), String("rational"))
          |CHECK:   domain_define B = [[b]]
          |""".stripMargin
     }
@@ -362,6 +366,46 @@ class DomainSpec extends AnyFlatSpec with Matchers with FileCheck {
   it should "compile list-valued domains to SystemVerilog" in {
     ChiselStage.emitSystemVerilog(new ListDomainModule, firtoolOpts = Array("--domain-mode=infer-all")) should include(
       "module ListDomainModule"
+    )
+  }
+
+  private object OptionalReferenceDomain extends Domain {
+    override def fields = Seq("source" -> Field.Option(Field.AnyRef))
+    def apply(source: Property[_]): domain.Type = super.apply(source)
+  }
+
+  it should "support optional domain references" in {
+    ChiselStage.emitCHIRRTL {
+      new RawModule {
+        val sourceDomain = IO(Input(ClockDomain.Type()))
+        val optionalSource = IO(Output(Property[Option[AnyClassType]]()))
+
+        private val sourceRef = sourceDomain.asAnyClassType
+        private val instance = OptionalReferenceDomain(Property(Option(sourceRef)))
+
+        optionalSource := instance.field.source
+      }
+    }.fileCheck() {
+      """|CHECK:      domain OptionalReferenceDomain :
+         |CHECK-NEXT:   source : Option<AnyRef>{{$}}
+         |CHECK:        output optionalSource : Option<AnyRef>
+         |CHECK:        propassign [[sourceRef:.+]], sourceDomain
+         |CHECK-NEXT:   domain [[instance:.+]] of OptionalReferenceDomain(Option<AnyRef>([[sourceRef]]))
+         |CHECK-NEXT:   propassign optionalSource, [[instance]].source
+         |""".stripMargin
+    }
+  }
+
+  it should "reject an option field with the wrong element type" in {
+    intercept[ChiselException] {
+      ChiselStage.elaborate(
+        new RawModule {
+          OptionalReferenceDomain(Property[Option[Int]](None))
+        },
+        Array("--throw-on-first-error")
+      )
+    }.getMessage should include(
+      "field 'source' expects Property[Option[AnyClassType]] but got Property[Option<Integer>]"
     )
   }
 
@@ -466,6 +510,35 @@ class DomainSpec extends AnyFlatSpec with Matchers with FileCheck {
     intercept[ChiselException] {
       ChiselStage.elaborate(new Foo, Array("--throw-on-first-error"))
     }.getMessage should include("Unable to associate")
+  }
+
+  it should "error if associating a subfield of a wire" in {
+    class ClockReset extends Bundle {
+      val clock = Clock()
+      val reset = Reset()
+    }
+
+    class Foo extends RawModule {
+      val A = IO(Input(ClockDomain.Type()))
+      val source = IO(Input(new ClockReset))
+      val w = Wire(new ClockReset)
+      w := source
+      associate(w.clock, A)
+    }
+
+    intercept[ChiselException] {
+      ChiselStage.elaborate(new Foo, Array("--throw-on-first-error"))
+    }.getMessage should include("Unable to associate")
+  }
+
+  it should "allow associating a whole aggregate wire" in {
+    class Foo extends RawModule {
+      val A = IO(Input(ClockDomain.Type()))
+      val w = Wire(new Bundle { val x = UInt(8.W) })
+      associate(w, A)
+    }
+
+    ChiselStage.emitCHIRRTL(new Foo) should include("domains [A]")
   }
 
   it should "work with multiple wires" in {
@@ -600,7 +673,7 @@ class DomainSpec extends AnyFlatSpec with Matchers with FileCheck {
         )
       )
     }.getMessage should include(
-      "Clock domain 'A' (with relationship 'synchronous' to clock domain 'A') and clock domain 'A_4to3' (with relationship 'rational' to clock domain 'A') are not synchronously related to each other.  They must have the same clock domain source and a synchronous relationship."
+      "Clock domain 'A' (with relationship 'synchronous') and clock domain 'A_4to3' (with relationship 'rational') are not synchronously related to each other.  They must have the same clock domain source and a synchronous relationship."
     )
 
   }
@@ -625,8 +698,58 @@ class DomainSpec extends AnyFlatSpec with Matchers with FileCheck {
         )
       )
     }.getMessage should include(
-      "Clock domain 'A' (with relationship 'synchronous' to clock domain 'A') and clock domain 'B' (with relationship 'synchronous' to clock domain 'B') are not synchronously or rationally related to each other.  They must have the same clock domain source and a synchronous or rational relationship."
+      "Clock domain 'A' (with relationship 'synchronous') and clock domain 'B' (with relationship 'synchronous') are not synchronously or rationally related to each other.  They must have the same clock domain source and a synchronous or rational relationship."
     )
+  }
+
+  behavior of "Reset Domains"
+
+  they should "allow for the creation of independent domains" in {
+    ChiselStage.emitCHIRRTL {
+      new RawModule {
+        val foo = ResetDomain("foo", synchronous = false)
+        val bar = ResetDomain("bar", synchronous = true)
+      }
+    }
+      .fileCheck() {
+        """|CHECK:      domain ResetDomain :
+           |CHECK-NEXT:   name : String
+           |CHECK-NEXT:   synchronous : Bool
+           |CHECK-NEXT:   ancestors : List<AnyRef>
+           |CHECK:      module {{.*}} :
+           |CHECK:        domain foo of ResetDomain(String("foo"), Bool(false), List<AnyRef>())
+           |CHECK-NEXT:   domain bar of ResetDomain(String("bar"), Bool(true), List<AnyRef>())
+           |""".stripMargin
+      }
+  }
+
+  they should "reject domains of another kind" in {
+    intercept[ChiselException] {
+      ChiselStage.elaborate(
+        new RawModule {
+          ResetDomain.resets(ClockDomain("clock"), ResetDomain("reset", synchronous = false))
+        },
+        Array("--throw-on-first-error")
+      )
+    }.getMessage should include("source must be a ResetDomain, but got a ClockDomain")
+
+    intercept[ChiselException] {
+      ChiselStage.elaborate(
+        new RawModule {
+          ResetDomain.resets(ResetDomain("reset", synchronous = false), ClockDomain("clock"))
+        },
+        Array("--throw-on-first-error")
+      )
+    }.getMessage should include("destination must be a ResetDomain, but got a ClockDomain")
+
+    intercept[ChiselException] {
+      ChiselStage.elaborate(
+        new RawModule {
+          ResetDomain.derived("derived", ClockDomain("clock"))
+        },
+        Array("--throw-on-first-error")
+      )
+    }.getMessage should include("parent must be a ResetDomain, but got a ClockDomain")
   }
 
 }

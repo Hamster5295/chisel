@@ -285,6 +285,13 @@ case class PathPropertyLiteral(value: String) extends Expression with UseSeriali
 @deprecated("All APIs in package firrtl are deprecated.", "Chisel 7.0.0")
 case class SequencePropertyValue(tpe: Type, values: Seq[Expression]) extends Expression with UseSerializer
 
+@deprecated("All APIs in package firrtl are deprecated.", "Chisel 7.0.0")
+case class OptionPropertyValue(elementType: PropertyType, value: Option[Expression])
+    extends Expression
+    with UseSerializer {
+  def tpe: Type = OptionPropertyType(elementType)
+}
+
 /** Property primitive operations.
   */
 @deprecated("All APIs in package firrtl are deprecated.", "Chisel 7.0.0")
@@ -309,6 +316,8 @@ case object IntegerNotOp extends PropPrimOp("integer_not")
 case object ListConcatOp extends PropPrimOp("list_concat")
 @deprecated("All APIs in package firrtl are deprecated.", "Chisel 7.0.0")
 case object ListContainsOp extends PropPrimOp("list_contains")
+@deprecated("All APIs in package firrtl are deprecated.", "Chisel 7.0.0")
+case object OptionGetOrElseOp extends PropPrimOp("option_get_or_else")
 @deprecated("All APIs in package firrtl are deprecated.", "Chisel 7.0.0")
 case object StringConcatOp extends PropPrimOp("string_concat")
 @deprecated("All APIs in package firrtl are deprecated.", "Chisel 7.0.0")
@@ -382,6 +391,12 @@ case class DefInstanceChoice(info: Info, name: String, default: String, option: 
 case class DefObject(info: Info, name: String, cls: String) extends Statement with IsDeclaration with UseSerializer
 
 @deprecated("All APIs in package firrtl are deprecated.", "Chisel 7.0.0")
+case class DefRegistry(info: Info, name: String, tpe: RegistryPropertyType)
+    extends Statement
+    with IsDeclaration
+    with UseSerializer
+
+@deprecated("All APIs in package firrtl are deprecated.", "Chisel 7.0.0")
 object ReadUnderWrite extends Enumeration {
   val Undefined = Value("undefined")
   val Old = Value("old")
@@ -435,6 +450,11 @@ case class PropertyAssert(info: Info, condition: Expression, message: String)
     with UseSerializer
 @deprecated("All APIs in package firrtl are deprecated.", "Chisel 7.0.0")
 case class PropertyAssertExpression(info: Info, condition: Expression, message: Expression)
+    extends Statement
+    with HasInfo
+    with UseSerializer
+@deprecated("All APIs in package firrtl are deprecated.", "Chisel 7.0.0")
+case class RegistryInsert(info: Info, registry: Expression, element: Expression)
     extends Statement
     with HasInfo
     with UseSerializer
@@ -731,6 +751,12 @@ case object PathPropertyType extends PropertyType
 
 @deprecated("All APIs in package firrtl are deprecated.", "Chisel 7.0.0")
 case class SequencePropertyType(tpe: PropertyType) extends PropertyType
+
+@deprecated("All APIs in package firrtl are deprecated.", "Chisel 7.0.0")
+case class OptionPropertyType(tpe: PropertyType) extends PropertyType
+
+@deprecated("All APIs in package firrtl are deprecated.", "Chisel 7.0.0")
+case class RegistryPropertyType(tpe: PropertyType) extends PropertyType
 
 @deprecated("All APIs in package firrtl are deprecated.", "Chisel 7.0.0")
 case class ClassPropertyType(name: String) extends PropertyType

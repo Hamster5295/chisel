@@ -5,7 +5,7 @@ package chisel3.domain
 import chisel3.experimental.SourceInfo
 import chisel3.internal.Builder
 import chisel3.internal.firrtl.ir
-import chisel3.properties.Property
+import chisel3.properties.{ClassType, ClassTypeProvider, OptionPropertyType, Property}
 import chisel3.properties.PropertyType.{
   boolPropertyTypeInstance,
   intPropertyTypeInstance,
@@ -57,6 +57,30 @@ object Field {
     private[domain] def typeName:             scala.Predef.String = "String"
   }
 
+  /** A reference to any object
+    *
+    * This can be used to have a field refer to another domain.
+    */
+  object AnyRef extends Type {
+    private[domain] type PropertyType = ClassType
+    private[domain] val propertyType: Aux[PropertyType, PropertyType, _] =
+      chisel3.properties.PropertyType.classTypePropertyType[ClassType](
+        ClassTypeProvider[ClassType](_root_.firrtl.ir.AnyRefPropertyType)
+      )
+    private[domain] def expectedPropertyType: _root_.firrtl.ir.PropertyType = _root_.firrtl.ir.AnyRefPropertyType
+    private[domain] def typeName:             scala.Predef.String = "AnyClassType"
+  }
+
+  /** An optional type */
+  final case class Option(element: Type) extends Type {
+    private[domain] type PropertyType = scala.Option[element.PropertyType]
+    private[domain] val propertyType: Aux[PropertyType, PropertyType, _] =
+      new OptionPropertyType[element.PropertyType, element.propertyType.type](element.propertyType)
+    private[domain] def expectedPropertyType: _root_.firrtl.ir.PropertyType =
+      _root_.firrtl.ir.OptionPropertyType(element.expectedPropertyType)
+    private[domain] def typeName: scala.Predef.String = s"Option[${element.typeName}]"
+  }
+
   /** A list type containing values of `element`.
     *
     * Lists may be nested, for example:
@@ -82,6 +106,21 @@ object Field {
       _root_.firrtl.ir.SequencePropertyType(element.expectedPropertyType)
     private[domain] def typeName: scala.Predef.String = s"List[${element.typeName}]"
   }
+
+  /** A registry type containing values of `element`. */
+  final case class Registry(element: Type) extends Type {
+    private[domain] type PropertyType = chisel3.properties.Registry[element.PropertyType]
+    private[domain] val propertyType: Aux[
+      chisel3.properties.Registry[element.PropertyType],
+      chisel3.properties.Registry[element.PropertyType],
+      _
+    ] = new chisel3.properties.RegistryPropertyType[element.PropertyType, element.propertyType.type](
+      element.propertyType
+    )
+    private[domain] def expectedPropertyType: _root_.firrtl.ir.PropertyType =
+      _root_.firrtl.ir.RegistryPropertyType(element.expectedPropertyType)
+    private[domain] def typeName: scala.Predef.String = s"Registry[${element.typeName}]"
+  }
 }
 
 /** A [[Domain]] represents a kind information, and the schema of that
@@ -105,8 +144,11 @@ object Field {
   *     "bar" -> Field.Boolean,
   *     "baz" -> Field.Integer,
   *     "qux" -> Field.String,
+  *     "quz" -> Field.AnyRef,
+  "     "corge" -> Field.Option(Field.AnyRef),
   *     "roots" -> Field.List(Field.Integer),
-  *     "names" -> Field.List(Field.List(Field.String))
+  *     "names" -> Field.List(Field.List(Field.String)),
+  *     "tags" -> Field.Registry(Field.String)
   *   )
   * }
   * }}}
