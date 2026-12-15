@@ -1,7 +1,6 @@
 package svsim
 
 import java.io.{BufferedReader, BufferedWriter, File, FileWriter, InputStreamReader, PrintWriter}
-import java.nio.charset.StandardCharsets
 import java.nio.channels.FileChannel
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.{
@@ -15,12 +14,12 @@ import java.nio.file.{
   StandardOpenOption
 }
 import java.lang.ProcessBuilder.Redirect
-import java.security.MessageDigest
 import java.util.Comparator
 import java.util.concurrent.ConcurrentHashMap
 import scala.annotation.meta.param
 import scala.jdk.CollectionConverters._
 import scala.sys.SystemProperties
+import svsim.internal.Hashing
 
 case class ModuleInfo(name: String, ports: Seq[ModuleInfo.Port]) {
   private[svsim] val instanceName = "dut"
@@ -47,23 +46,6 @@ object Workspace {
       val previous = cacheLocks.putIfAbsent(key, created)
       if (previous == null) created else previous
     }
-  }
-
-  private val HexDigits = "0123456789abcdef"
-
-  private[svsim] def hex(bytes: Array[Byte]): String = {
-    val builder = new StringBuilder(bytes.length * 2)
-    bytes.foreach { byte =>
-      val value = byte & 0xff
-      builder.append(HexDigits.charAt(value >>> 4))
-      builder.append(HexDigits.charAt(value & 0x0f))
-    }
-    builder.toString()
-  }
-
-  private[svsim] def updateString(digest: MessageDigest, value: String): Unit = {
-    digest.update(value.getBytes(StandardCharsets.UTF_8))
-    digest.update(0.toByte)
   }
 
   private class FileDeleter extends SimpleFileVisitor[Path] {
@@ -715,9 +697,7 @@ final class Workspace(
     commonSettings:  CommonCompilationSettings,
     cacheKeyContext: String
   ): String = {
-    val digest = MessageDigest.getInstance("SHA-256")
-    def updateString(d: MessageDigest, value: String): Unit = Workspace.updateString(d, value)
-    def hex(bytes:      Array[Byte]):                  String = Workspace.hex(bytes)
+    val digest = Hashing.newDigest()
     def normalize(value: String): String = value
       .replace(prepared.workingDirectoryPath, "<workdir>")
       .replace(primarySourcesPath, "<primary-sources>")
@@ -725,68 +705,46 @@ final class Workspace(
       .replace(supportArtifactsPath, "<support-artifacts>")
       .replace(absolutePath, "<workspace>")
 
-    updateString(digest, "svsim-compilation-cache-v1")
-    updateString(digest, cacheKeyContext)
+    Hashing.updateString(digest, "svsim-compilation-cache-v1")
+    Hashing.updateString(digest, cacheKeyContext)
 
-    def hashSourceDirectory(root: String): Unit = {
-      val rootPath = Paths.get(root)
-      if (Files.exists(rootPath)) {
-        val stream = Files.walk(rootPath)
-        try {
-          val files = stream
-            .iterator()
-            .asScala
-            .filter(Files.isRegularFile(_))
-            .map(path => rootPath.relativize(path).toString.replace('\\', '/') -> path)
-            .toSeq
-            .sortBy(_._1)
-          files.foreach { case (relativePath, path) =>
-            updateString(digest, relativePath)
-            digest.update(Files.readAllBytes(path))
-            digest.update(0.toByte)
-          }
-        } finally {
-          stream.close()
-        }
-      }
-    }
+    Hashing.updateFiles(digest, Paths.get(primarySourcesPath))
+    Hashing.updateFiles(digest, Paths.get(generatedSourcesPath))
+    Hashing.updateString(digest, prepared.sourceFiles.sorted.mkString("\u0000"))
 
-    hashSourceDirectory(primarySourcesPath)
-    hashSourceDirectory(generatedSourcesPath)
-    updateString(digest, prepared.sourceFiles.sorted.mkString("\u0000"))
-
-    updateString(digest, normalize(prepared.parameters.compilerPath))
-    prepared.parameters.compilerInvocation.arguments.foreach(argument => updateString(digest, normalize(argument)))
+    Hashing.updateString(digest, normalize(prepared.parameters.compilerPath))
+    prepared.parameters.compilerInvocation.arguments.foreach(argument =>
+      Hashing.updateString(digest, normalize(argument))
+    )
     prepared.parameters.compilerInvocation.environment.sortBy(_._1).foreach { case (name, value) =>
-      updateString(digest, name)
-      updateString(digest, normalize(value))
+      Hashing.updateString(digest, name)
+      Hashing.updateString(digest, normalize(value))
     }
     // simulationInvocation arguments/environment, plusargs, traceFileStem, and
     // enableWavesAtTimeZero are runtime settings and deliberately excluded.
 
-    updateString(
+    Hashing.updateString(
       digest,
       commonSettings.verilogPreprocessorDefines
         .map(d => s"${d.name}=${d.value.getOrElse("")}")
         .sorted
         .mkString("\u0000")
     )
-    updateString(digest, commonSettings.optimizationStyle.toString)
-    updateString(digest, commonSettings.availableParallelism.toString)
-    updateString(digest, commonSettings.defaultTimescale.toString)
-    updateString(digest, commonSettings.libraryExtensions.map(_.mkString("\u0000")).getOrElse(""))
-    updateString(digest, commonSettings.libraryPaths.map(_.map(normalize).mkString("\u0000")).getOrElse(""))
-    updateString(digest, commonSettings.includeDirs.map(_.map(normalize).mkString("\u0000")).getOrElse(""))
+    Hashing.updateString(digest, commonSettings.optimizationStyle.toString)
+    Hashing.updateString(digest, commonSettings.availableParallelism.toString)
+    Hashing.updateString(digest, commonSettings.defaultTimescale.toString)
+    Hashing.updateString(digest, commonSettings.libraryExtensions.map(_.mkString("\u0000")).getOrElse(""))
+    Hashing.updateString(digest, commonSettings.libraryPaths.map(_.map(normalize).mkString("\u0000")).getOrElse(""))
+    Hashing.updateString(digest, commonSettings.includeDirs.map(_.map(normalize).mkString("\u0000")).getOrElse(""))
     commonSettings.linkLibraryPaths.foreach { libraryPath =>
-      updateString(digest, normalize(libraryPath))
+      Hashing.updateString(digest, normalize(libraryPath))
       val path = Paths.get(libraryPath)
       if (Files.isRegularFile(path)) {
-        digest.update(Files.readAllBytes(path))
-        digest.update(0.toByte)
+        Hashing.updateFile(digest, path)
       }
     }
 
-    hex(digest.digest())
+    Hashing.hex(digest)
   }
 
   private def writeCacheManifest(
