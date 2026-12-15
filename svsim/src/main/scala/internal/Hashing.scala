@@ -15,14 +15,18 @@ object Hashing {
 
   private val HexDigits = "0123456789abcdef"
 
+  /** Create a new SHA-256 [[MessageDigest]]. */
   def newDigest(): MessageDigest = MessageDigest.getInstance("SHA-256")
 
+  /** Update `digest` with `value` encoded as UTF-8, followed by a separator
+    * byte.
+    */
   def updateString(digest: MessageDigest, value: String): Unit = {
     digest.update(value.getBytes(StandardCharsets.UTF_8))
     digest.update(0.toByte)
   }
 
-  def updateBytes(digest: MessageDigest, bytes: Array[Byte]): Unit = {
+  private def updateBytes(digest: MessageDigest, bytes: Array[Byte]): Unit = {
     digest.update(bytes)
   }
 
@@ -73,9 +77,10 @@ object Hashing {
     hex(digest)
   }
 
+  /** Finalize `digest` and return its bytes as a lowercase hex string. */
   def hex(digest: MessageDigest): String = hex(digest.digest())
 
-  def hex(bytes: Array[Byte]): String = {
+  private def hex(bytes: Array[Byte]): String = {
     val builder = new StringBuilder(bytes.length * 2)
     bytes.foreach { byte =>
       val value = byte & 0xff
