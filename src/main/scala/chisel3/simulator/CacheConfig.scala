@@ -2,13 +2,14 @@
 
 package chisel3.simulator
 
-import svsim.Workspace
 import java.nio.file.Path
+
+import svsim.Workspace
 
 /** Configuration for ChiselSim simulation caching.
   *
-  * @param directory directory in which cached simulator builds are stored. If
-  * `None`, the cache is stored in `build/chiselsim-cache` under the project
+  * @param directory the directory in which cached simulator builds are stored.
+  * If `None`, the cache is stored in `build/chiselsim-cache` under the project
   * root.
   */
 final case class CacheConfig(directory: Option[Path] = None) {

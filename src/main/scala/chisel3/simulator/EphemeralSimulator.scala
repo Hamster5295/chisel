@@ -31,6 +31,11 @@ object EphemeralSimulator extends PeekPokeAPI {
     )(body)
   }
 
+  /** Simulate a [[RawModule]] using a cached simulator compilation artifact.
+    *
+    * This behaves like [[simulate]] but reuses a previously compiled simulator
+    * build when the generated hardware and compilation settings are identical.
+    */
   def simulateCached[T <: RawModule](
     module:       => T,
     layerControl: LayerControl.Type = LayerControl.EnableAll,

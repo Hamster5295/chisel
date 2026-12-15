@@ -3,14 +3,14 @@
 package chiselTests.simulator
 
 import chisel3._
+
 import chisel3.simulator.{CacheConfig, Exceptions, FailedExpectationException, Settings}
 import chisel3.simulator.scalatest.ChiselSim
-import org.scalatest.funspec.AnyFunSpec
-import org.scalatest.matchers.should.Matchers
-
 import java.nio.file.{Files, Path}
 import java.nio.file.attribute.FileTime
 import java.util.concurrent.{Callable, Executors, TimeUnit}
+import org.scalatest.funspec.AnyFunSpec
+import org.scalatest.matchers.should.Matchers
 import scala.jdk.CollectionConverters._
 import svsim.PlusArg
 

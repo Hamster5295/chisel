@@ -63,6 +63,20 @@ trait SimulatorAPI {
     *
     * This behaves like [[simulateRaw]] but reuses compiled simulator binaries
     * for modules with identical generated hardware and simulation settings.
+    *
+    * @param module the Chisel module to generate
+    * @param chiselOpts command line options to pass to Chisel
+    * @param firtoolOpts command line options to pass to firtool
+    * @param settings ChiselSim-related settings used for simulation
+    * @param cache configuration for the simulation build cache
+    * @param subdirectory an optional subdirectory for the test under what is
+    * provided by `testingDirectory`
+    * @param stimulus directed stimulus to use
+    * @param testingDirectory a type class implementation that can be used to
+    * change the behavior of where files will be created
+    *
+    * @note Take care when passing `chiselOpts`.  The following options are set
+    * by default and if you set incompatible options, the simulation will fail.
     */
   def simulateRawCached[T <: RawModule](
     module:       => T,
@@ -100,6 +114,25 @@ trait SimulatorAPI {
 
   /** Simulate a [[Module]] using standard initialization and a cached simulator
     * compilation artifact.
+    *
+    * This behaves like [[simulate]] but reuses compiled simulator binaries for
+    * modules with identical generated hardware and simulation settings.
+    *
+    * @param module the Chisel module to generate
+    * @param chiselOpts command line options to pass to Chisel
+    * @param firtoolOpts command line options to pass to firtool
+    * @param settings ChiselSim-related settings used for simulation
+    * @param cache configuration for the simulation build cache
+    * @param additionalResetCycles a number of _additional_ cycles to assert
+    * reset for
+    * @param subdirectory an optional subdirectory for the test under what is
+    * provided by `testingDirectory`
+    * @param stimulus directed stimulus to use
+    * @param testingDirectory a type class implementation that can be used to
+    * change the behavior of where files will be created
+    *
+    * @note Take care when passing `chiselOpts`.  The following options are set
+    * by default and if you set incompatible options, the simulation will fail.
     */
   def simulateCached[T <: Module](
     module:                => T,
