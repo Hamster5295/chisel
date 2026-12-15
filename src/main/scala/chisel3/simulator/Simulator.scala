@@ -9,6 +9,7 @@ import scala.collection.mutable
 import scala.util.{Failure, Success, Try}
 import scala.util.control.NoStackTrace
 import svsim._
+import svsim.internal.Hashing
 
 object SimulationOutcome {
 
@@ -232,7 +233,7 @@ trait Simulator[T <: Backend] {
         firtoolArgs = modifiedFirtoolOpts
       )
     val cacheInvocation = cacheConfig.map { config =>
-      val firHash = CacheHashing.hashFirrtlFiles(workspace.supportArtifactsPath)
+      val firHash = Hashing.hashFiles(Paths.get(workspace.supportArtifactsPath), _.endsWith(".fir"))
       val cacheChiselOpts = modifiedChiselOpts.filterNot(_ == "--dump-fir")
       val context = buildCacheKeyContext(settings, cacheChiselOpts, modifiedFirtoolOpts, firHash)
       Simulator.CacheInvocation(config.resolvedDirectory, context)
