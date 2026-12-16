@@ -7,7 +7,7 @@ import chisel3.experimental.inlinetest.{HasTests, SimulatedTest, TestChoice}
 import chisel3.simulator.stimulus.{ResetProcedure, SimulationTestStimulus}
 import chisel3.testing.HasTestingDirectory
 import chisel3.util.simpleClassName
-import java.nio.file.Files
+import java.nio.file.{Files, Path}
 
 trait SimulatorAPI {
 
@@ -97,9 +97,12 @@ trait SimulatorAPI {
       case Some(subdir) => testingDirectory.withSubdirectory(subdir)
       case None         => testingDirectory
     }
+    val cacheTestingDirectory = new HasTestingDirectory {
+      override def getDirectory: Path = cache.workdirDirectoryFor(modifiedTestingDirectory.getDirectory)
+    }
 
     hasSimulator
-      .getSimulator(modifiedTestingDirectory)
+      .getSimulator(cacheTestingDirectory)
       .simulateCached(
         module = module,
         chiselOpts = chiselOpts,
