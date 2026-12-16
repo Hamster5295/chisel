@@ -6,6 +6,7 @@ import chisel3._
 
 import chisel3.simulator.{CacheConfig, Exceptions, FailedExpectationException, Settings}
 import chisel3.simulator.scalatest.ChiselSim
+import chisel3.testing.HasTestingDirectory
 import java.nio.file.{Files, Path}
 import java.nio.file.attribute.FileTime
 import java.util.concurrent.{Callable, Executors, TimeUnit}
@@ -31,19 +32,36 @@ class SimulationCacheSpec extends AnyFunSpec with Matchers with ChiselSim {
   }
 
   private def cachedBuilds(cacheDir: Path): Seq[Path] = {
-    val versionDir = cacheDir.resolve("v1")
-    if (!Files.isDirectory(versionDir)) {
+    val simulatorDir = cacheDir.resolve("simulator")
+    if (!Files.isDirectory(simulatorDir)) {
       Seq.empty
     } else {
-      val stream = Files.list(versionDir)
-      try stream.iterator.asScala.filter(Files.isDirectory(_)).toSeq
-      finally stream.close()
+      val stream = Files.list(simulatorDir)
+      try {
+        stream.iterator.asScala
+          .filter(path => Files.isDirectory(path) && Files.isRegularFile(path.resolve("manifest.properties")))
+          .toSeq
+      } finally stream.close()
     }
   }
 
   private def simulationBinary(cacheDir: Path): Path = {
     val entry = cachedBuilds(cacheDir).head
     entry.resolve("workdir-verilator").resolve("simulation")
+  }
+
+  private def cachedWorkdirs(cacheDir: Path): Seq[Path] = {
+    val workdirRoot = cacheDir.resolve("workdir")
+    if (!Files.isDirectory(workdirRoot)) {
+      Seq.empty
+    } else {
+      val stream = Files.walk(workdirRoot)
+      try {
+        stream.iterator.asScala
+          .filter(path => Files.isDirectory(path) && path.getFileName.toString == "workdir-verilator")
+          .toSeq
+      } finally stream.close()
+    }
   }
 
   class Passthrough extends Module {
@@ -77,8 +95,11 @@ class SimulationCacheSpec extends AnyFunSpec with Matchers with ChiselSim {
 
   describe("simulateCached") {
     it("defaults to build/chiselsim-cache in the project") {
-      CacheConfig.default.resolvedDirectory shouldBe
-        svsim.Workspace.getProjectRootOrCwd.resolve("build").resolve("chiselsim-cache").toAbsolutePath.normalize()
+      val defaultCache = CacheConfig.default
+      val root = svsim.Workspace.getProjectRootOrCwd.resolve("build").resolve("chiselsim-cache").toAbsolutePath.normalize()
+      defaultCache.resolvedDirectory shouldBe root
+      defaultCache.simulatorDirectory shouldBe root.resolve("simulator")
+      defaultCache.workdirDirectory shouldBe root.resolve("workdir")
     }
 
     it("runs and reuses a cached Verilator build") {
@@ -108,6 +129,42 @@ class SimulationCacheSpec extends AnyFunSpec with Matchers with ChiselSim {
 
         cachedBuilds(cacheDir) should have size 1
         Files.getLastModifiedTime(binary) shouldBe oldTime
+
+        val workdirs = cachedWorkdirs(cacheDir)
+        workdirs should have size 2
+        workdirs.foreach { workdir =>
+          Files.isRegularFile(workdir.resolve("simulation-log.txt")) shouldBe true
+          Files.exists(workdir.resolve("Makefile")) shouldBe false
+          Files.exists(workdir.resolve("simulation")) shouldBe false
+        }
+      }
+    }
+
+    it("does not modify the non-cached chiselsim work directory") {
+      withTempCache { cacheDir =>
+        val cache = CacheConfig(directory = Some(cacheDir))
+        val normalWorkdir = implicitly[HasTestingDirectory].getDirectory.resolve("workdir-verilator")
+
+        simulate(new Passthrough) { dut =>
+          dut.io.in.poke(3.U)
+          dut.clock.step()
+          dut.io.out.expect(3.U)
+        }
+        val normalBinary = normalWorkdir.resolve("simulation")
+        Files.isRegularFile(normalBinary) shouldBe true
+        val normalBinaryTime = Files.getLastModifiedTime(normalBinary)
+
+        simulateCached(new Passthrough, cache = cache) { dut =>
+          dut.io.in.poke(4.U)
+          dut.clock.step()
+          dut.io.out.expect(4.U)
+        }
+
+        Files.isRegularFile(normalWorkdir.resolve("Makefile")) shouldBe true
+        Files.getLastModifiedTime(normalBinary) shouldBe normalBinaryTime
+        cachedBuilds(cacheDir) should have size 1
+        cachedWorkdirs(cacheDir) should have size 1
+        cachedWorkdirs(cacheDir).head.toAbsolutePath.normalize() should not be normalWorkdir.toAbsolutePath.normalize()
       }
     }
 
