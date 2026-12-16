@@ -251,6 +251,13 @@ simulation harness, the backend and tool versions, and the compilation
 settings.  Runtime-only settings such as plusargs and stimulus are not part of
 the key.  A custom cache location can be selected with `CacheConfig`.
 
+The cache directory is separate from the normal `build/chiselsim` testing
+directory.  Shared simulator builds are stored under
+`build/chiselsim-cache/simulator/<key>`, while the workspaces used for running
+cached simulations are stored under
+`build/chiselsim-cache/workdir/<suite>/<test>`.  Non-cached `simulate` calls
+continue to use `build/chiselsim` unchanged.
+
 ### Scalatest Support
 
 ChiselSim provides a number of features that synergize with Scalatest to improve
