@@ -783,7 +783,7 @@ final class Workspace(
     backendSpecificSettings:          backend.CompilationSettings,
     customSimulationWorkingDirectory: Option[String],
     verbose:                          Boolean,
-    cacheDirectory:                   Path,
+    simulatorDirectory:               Path,
     cacheKeyContext:                  String
   ): Simulation = {
     val prepared = prepareCompilation(backend)(
@@ -793,9 +793,8 @@ final class Workspace(
       customSimulationWorkingDirectory
     )
     val buildKey = computeCacheKey(prepared, commonSettings, cacheKeyContext)
-    val cacheRoot = cacheDirectory.toAbsolutePath.normalize()
-    val versionDir = cacheRoot.resolve("v1")
-    val entryDir = versionDir.resolve(buildKey)
+    val simulatorRoot = simulatorDirectory.toAbsolutePath.normalize()
+    val entryDir = simulatorRoot.resolve(buildKey)
     val buildTagName = s"$workingDirectoryPrefix-$workingDirectoryTag"
     val cachedBuildDir = entryDir.resolve(buildTagName)
 
@@ -811,7 +810,7 @@ final class Workspace(
           if (cacheEntryExists) {
             cachedBuildDir
           } else {
-            val locksDir = cacheRoot.resolve("locks")
+            val locksDir = simulatorRoot.resolve(".locks")
             Files.createDirectories(locksDir)
             val lockPath = locksDir.resolve(s"$buildKey.lock")
             val channel = FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE)
@@ -826,8 +825,8 @@ final class Workspace(
 
                   runCompilation(prepared, verbose)
 
-                  Files.createDirectories(versionDir)
-                  val tempEntry = Files.createTempDirectory(versionDir, s".tmp-$buildKey-")
+                  Files.createDirectories(simulatorRoot)
+                  val tempEntry = Files.createTempDirectory(simulatorRoot, s".tmp-$buildKey-")
                   var published = false
                   try {
                     moveDirectory(Paths.get(prepared.workingDirectoryPath), tempEntry.resolve(buildTagName))
@@ -867,6 +866,12 @@ final class Workspace(
           }
         }
       }
+
+    // The per-test work directory is for runtime artifacts only. Remove build
+    // metadata generated while preparing the cache key.
+    val workingDirectory = Paths.get(prepared.workingDirectoryPath)
+    Files.deleteIfExists(workingDirectory.resolve("Makefile"))
+    Files.deleteIfExists(workingDirectory.resolve("sourceFiles.F"))
 
     newSimulation(prepared, buildDirectoryPath = Some(resolvedBuildDir.toString))
   }

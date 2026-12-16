@@ -92,8 +92,8 @@ final object Simulator {
       extends BackendInvocationOutcome[T]
 
   private[simulator] final case class CacheInvocation(
-    cacheDirectory:  Path,
-    cacheKeyContext: String
+    simulatorDirectory: Path,
+    cacheKeyContext:    String
   )
 }
 
@@ -236,7 +236,7 @@ trait Simulator[T <: Backend] {
       val firHash = Hashing.hashFiles(Paths.get(workspace.supportArtifactsPath), _.endsWith(".fir"))
       val cacheChiselOpts = modifiedChiselOpts.filterNot(_ == "--dump-fir")
       val context = buildCacheKeyContext(settings, cacheChiselOpts, modifiedFirtoolOpts, firHash)
-      Simulator.CacheInvocation(config.resolvedDirectory, context)
+      Simulator.CacheInvocation(config.simulatorDirectory, context)
     }
     _simulate(workspace, elaboratedModule, settings, cacheInvocation)(body)
   }
@@ -410,7 +410,7 @@ trait Simulator[T <: Backend] {
                   .asInstanceOf[backend.CompilationSettings],
                 customSimulationWorkingDirectory,
                 verbose,
-                cache.cacheDirectory,
+                cache.simulatorDirectory,
                 cache.cacheKeyContext
               )
           case None =>
