@@ -4,8 +4,9 @@ package chisel3.domains
 
 import chisel3.domain
 import chisel3.domain.{Domain, Field}
-import chisel3.experimental.UnlocatableSourceInfo
-import chisel3.properties.{AnyClassType, ClassType, Property}
+import chisel3.experimental.{SourceInfo, UnlocatableSourceInfo}
+import chisel3.internal.Builder
+import chisel3.properties.{AnyClassType, ClassType, Path, Property, Registry}
 
 /** A Clock Domain
   *
@@ -13,6 +14,9 @@ import chisel3.properties.{AnyClassType, ClassType, Property}
   * necessarily mean that signals associated with this domain share a clock or
   * will toggle in a predictable way.  I.e., this domain can be used to describe
   * asynchronous signals or static signals (like strap pins).
+  *
+  * The optional `extra` field is opaque consumer-defined metadata. Chisel does
+  * not interpret it or inherit it when constructing derived domains.
   */
 object ClockDomain extends Domain()(sourceInfo = UnlocatableSourceInfo) {
 
@@ -112,7 +116,9 @@ object ClockDomain extends Domain()(sourceInfo = UnlocatableSourceInfo) {
   override def fields: Seq[(String, Field.Type)] = Seq(
     "name" -> Field.String,
     "source" -> Field.Option(Field.AnyRef),
-    "relationship" -> Field.String
+    "relationship" -> Field.String,
+    "clockGates" -> Field.Registry(Field.Path),
+    "extra" -> Field.Option(Field.AnyRef)
   )
 
   /** Create a new root clock domain.
@@ -121,8 +127,21 @@ object ClockDomain extends Domain()(sourceInfo = UnlocatableSourceInfo) {
     *
     * @param name the name of this domain
     */
-  def apply(name: String): chisel3.domain.Type =
-    ClockDomain(Property(name), Property[Option[AnyClassType]](None), Relationship.Synchronous.toProperty)
+  def apply(name: String): chisel3.domain.Type = apply(name, None)
+
+  /** Create a new root clock domain with optional consumer-defined metadata.
+    *
+    * @param name the name of this domain
+    * @param extra an optional reference to consumer-defined metadata
+    */
+  def apply(name: String, extra: Option[Property[ClassType]]): chisel3.domain.Type =
+    ClockDomain(
+      Property(name),
+      Property[Option[AnyClassType]](None),
+      Relationship.Synchronous.toProperty,
+      Registry[Path](),
+      Property(extra.map(_.asAnyClassType))
+    )
 
   /** Create a derived clock domain.
     *
@@ -143,10 +162,25 @@ object ClockDomain extends Domain()(sourceInfo = UnlocatableSourceInfo) {
     * @param suffix a naming suffix to apply to this domain
     */
   def synchronous(source: chisel3.domain.Type, suffix: String): chisel3.domain.Type =
+    synchronous(source, suffix, None)
+
+  /** Create a new clock domain with optional consumer-defined metadata and a synchronous relationship to another clock domain.
+    *
+    * @param source the domain with which the new domain has a synchronous relationship
+    * @param suffix a naming suffix to apply to this domain
+    * @param extra an optional reference to consumer-defined metadata
+    */
+  def synchronous(
+    source: chisel3.domain.Type,
+    suffix: String,
+    extra:  Option[Property[ClassType]]
+  ): chisel3.domain.Type =
     ClockDomain(
       Property.concat(source.field.name.asInstanceOf[Property[String]], Property(suffix)),
       Property(Option(source.asAnyClassType)),
-      Relationship.Synchronous.toProperty
+      Relationship.Synchronous.toProperty,
+      Registry[Path](),
+      Property(extra.map(_.asAnyClassType))
     )
 
   /** Create a new clock domain with a rational relationship to another clock domain.
@@ -155,10 +189,36 @@ object ClockDomain extends Domain()(sourceInfo = UnlocatableSourceInfo) {
     * @param suffix a naming suffix to apply to this domain
     */
   def rational(source: chisel3.domain.Type, suffix: String): chisel3.domain.Type =
+    rational(source, suffix, None)
+
+  /** Create a new clock domain with optional consumer-defined metadata and a rational relationship to another clock domain.
+    *
+    * @param source the domain with which the new domain has a rational relationship
+    * @param suffix a naming suffix to apply to this domain
+    * @param extra an optional reference to consumer-defined metadata
+    */
+  def rational(
+    source: chisel3.domain.Type,
+    suffix: String,
+    extra:  Option[Property[ClassType]]
+  ): chisel3.domain.Type =
     ClockDomain(
       Property.concat(source.field.name.asInstanceOf[Property[String]], Property(suffix)),
       Property(Option(source.asAnyClassType)),
-      Relationship.Rational.toProperty
+      Relationship.Rational.toProperty,
+      Registry[Path](),
+      Property(extra.map(_.asAnyClassType))
     )
+
+  /** Record a clock-gate instance associated with a clock domain.
+    *
+    * @param clockDomain the clock domain whose registry receives the instance path
+    * @param clockGate a path to the clock-gate instance
+    */
+  def addClockGate(clockDomain: domain.Type, clockGate: Property[Path])(implicit sourceInfo: SourceInfo): Unit = {
+    if (clockDomain.domain != ClockDomain)
+      Builder.exception(s"clockDomain must be a ClockDomain, but got a ${clockDomain.domain.name}")
+    clockDomain.field.clockGates.asInstanceOf[Property[Registry[Path]]].insert(clockGate)
+  }
 
 }
